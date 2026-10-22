@@ -117,6 +117,7 @@ function InterviewSetup() {
     const [resume, setResume] = useState(null);
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
+    const [isStarting, setIsStarting] = useState(false);
 
     const updateField = (field, value) => {
         setForm((previous) => ({
@@ -200,8 +201,10 @@ function InterviewSetup() {
         if (input) input.value = "";
     };
 
-    const handleContinue = (event) => {
+    const handleContinue = async (event) => {
         event.preventDefault();
+
+        if (isStarting) return;
 
         if (form.role === "Other" && !form.customRole.trim()) {
             setError("Enter your target job role.");
@@ -217,17 +220,74 @@ function InterviewSetup() {
             resumeName: resume?.name || null,
         };
 
+        setError("");
+        setNotice("");
+        setIsStarting(true);
+
         try {
+            const token = localStorage.getItem("nexhire_token") || "";
+            const response = await fetch(
+                "http://127.0.0.1:8000/api/interview/start",
+                {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        ...(token ? { "Authorization": `Bearer ${token}` } : {}),
+                    },
+                    body: JSON.stringify({
+                        role: setup.role,
+                        experience: setup.experience,
+                        interviewType: setup.interviewType,
+                        difficulty: setup.difficulty,
+                        questionCount: Number(setup.questionCount),
+                        skills: setup.skills,
+                    }),
+                }
+            );
+
+            const data = await response.json();
+
+            if (!response.ok) {
+                throw new Error(
+                    data.detail || "Could not start the interview."
+                );
+            }
+
+            if (
+                !data.success ||
+                !data.session_id ||
+                !Array.isArray(data.questions) ||
+                data.questions.length === 0
+            ) {
+                throw new Error(
+                    "The backend returned an invalid interview session."
+                );
+            }
+
             sessionStorage.setItem(
                 "nexhire_interview_setup",
                 JSON.stringify(setup)
             );
-        } catch {
-            setError("Could not save setup in this browser.");
-            return;
-        }
+            sessionStorage.setItem(
+                "nexhire_interview_session_id",
+                data.session_id
+            );
+            sessionStorage.setItem(
+                "nexhire_interview_questions",
+                JSON.stringify(data.questions)
+            );
+            sessionStorage.removeItem("nexhire_interview_report");
 
-        navigate("/interview/device-check");
+            navigate("/interview/device-check");
+        } catch (err) {
+            setError(
+                err instanceof Error
+                    ? err.message
+                    : "Unable to connect to the backend."
+            );
+        } finally {
+            setIsStarting(false);
+        }
     };
 
     const completion = Math.round(
@@ -603,10 +663,13 @@ function InterviewSetup() {
 
                                 <button
                                     type="submit"
-                                    className="flex h-6 items-center gap-1 rounded bg-gradient-to-r from-[#00b88a] to-[#13cba0] px-2.5 text-[8px] font-semibold text-[#04140f] transition hover:brightness-110 active:scale-[0.98]"
+                                    disabled={isStarting}
+                                    className="flex h-6 items-center gap-1 rounded bg-gradient-to-r from-[#00b88a] to-[#13cba0] px-2.5 text-[8px] font-semibold text-[#04140f] transition hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
                                 >
-                                    Continue
-                                    <span aria-hidden="true">→</span>
+                                    {isStarting ? "Starting..." : "Continue"}
+                                    {!isStarting && (
+                                        <span aria-hidden="true">→</span>
+                                    )}
                                 </button>
                             </div>
                         </div>

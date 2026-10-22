@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 import logging
 import threading
 import time
+from .ai.interview_api import router as interview_router
 
 import cv2
 import numpy as np
@@ -221,6 +222,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(auth_router)
+app.include_router(interview_router)
 class GenerateQuestionsRequest(BaseModel):
     role: str = Field(min_length=1, max_length=100)
     experience: str = Field(min_length=1, max_length=50)

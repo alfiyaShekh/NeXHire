@@ -148,7 +148,7 @@ function Field({
             <div className="mb-1 flex items-center justify-between gap-2">
                 <label
                     htmlFor={id}
-                    className="text-xs font-semibold text-white"
+                    className="text-[10px] font-semibold text-white"
                 >
                     {label}
                 </label>
@@ -160,10 +160,10 @@ function Field({
                     id={id}
                     aria-invalid={Boolean(error)}
                     aria-describedby={error ? `${id}-error` : undefined}
-                    className={`h-9 w-full rounded-md border bg-[#2a2a2f] px-3 text-xs text-white outline-none placeholder:text-[#7c7c86] transition focus:ring-1 ${error
+                    className={`h-8 w-full rounded-md border bg-[#2a2a2f] px-2.5 text-[11px] text-white outline-none placeholder:text-[#7c7c86] transition focus:ring-1 ${error
                         ? "border-red-500/50 focus:border-red-500 focus:ring-red-500/20"
                         : "border-white/[0.07] focus:border-[#00b88a]/60 focus:ring-[#00b88a]/25"
-                        } ${trailing ? "pr-9" : ""}`}
+                        } ${trailing ? "pr-8" : ""}`}
                     {...inputProps}
                 />
 
@@ -172,7 +172,7 @@ function Field({
 
             <p
                 id={`${id}-error`}
-                className={`text-[10px] text-red-400 ${error ? "mt-1 min-h-3" : "h-0 overflow-hidden"
+                className={`text-[9px] text-red-400 ${error ? "mt-1 min-h-3" : "h-0 overflow-hidden"
                     }`}
             >
                 {error}
@@ -409,21 +409,21 @@ export default function AuthPage({ mode = "login" }) {
                         <Link
                             to="/"
                             aria-label="NexHire home"
-                            className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#00b88a] to-[#00875f] text-sm font-bold text-white shadow-[0_8px_30px_-8px_rgba(0,184,138,0.6)] transition-transform duration-300 hover:scale-105"
+                            className="mx-auto flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-[#00b88a] to-[#00875f] text-[11px] font-bold text-white shadow-[0_6px_20px_-6px_rgba(0,184,138,0.5)] transition-transform duration-200 hover:scale-105"
                         >
                             NH
                         </Link>
 
                         <h1
                             key={mode}
-                            className="nh-in mt-4 text-xl font-bold tracking-tight"
+                            className="nh-in mt-3 text-[15px] font-bold tracking-tight"
                         >
                             {isRegister
                                 ? "Create your account"
                                 : "Welcome back"}
                         </h1>
 
-                        <p className="mt-1 text-xs text-[#aab4c2]">
+                        <p className="mt-1 text-[10px] text-[#aab4c2]">
                             {isRegister
                                 ? "Start your journey to interview success"
                                 : "Continue your journey to interview success"}
@@ -432,7 +432,7 @@ export default function AuthPage({ mode = "login" }) {
 
                     {/* Authentication card */}
                     <div
-                        className={`mt-6 rounded-xl border border-white/[0.06] bg-[#1f1f24] p-5 shadow-[0_25px_70px_-30px_rgba(0,0,0,0.9)] ${shake ? "nh-shake" : ""
+                        className={`mt-4 rounded-lg border border-white/[0.06] bg-[#1f1f24] p-4 shadow-[0_20px_60px_-25px_rgba(0,0,0,0.9)] ${shake ? "nh-shake" : ""
                             }`}
                     >
                         <form
@@ -513,7 +513,7 @@ export default function AuthPage({ mode = "login" }) {
                                             aria-label={
                                                 showPw ? "Hide password" : "Show password"
                                             }
-                                            className="absolute right-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded text-[#8b97a8] transition-colors hover:text-[#00b88a]"
+                                            className="absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-[#8b97a8] transition-colors hover:text-[#00b88a]"
                                         >
                                             <Eye off={showPw} />
                                         </button>
@@ -572,7 +572,7 @@ export default function AuthPage({ mode = "login" }) {
                             <button
                                 type="submit"
                                 disabled={loading}
-                                className="flex h-10 w-full items-center justify-center gap-2 rounded-md bg-gradient-to-b from-[#12a87c] to-[#0b8a65] text-xs font-semibold text-[#02120c] transition-all duration-300 hover:brightness-110 hover:shadow-[0_0_24px_rgba(0,184,138,0.3)] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-70"
+                                className="flex h-8 w-full items-center justify-center gap-2 rounded-md bg-gradient-to-b from-[#12a87c] to-[#0b8a65] text-[11px] font-semibold text-[#02120c] transition-all duration-200 hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-70"
                             >
                                 {loading ? (
                                     <>
@@ -611,7 +611,7 @@ export default function AuthPage({ mode = "login" }) {
                     </div>
 
                     {/* Switch login/register */}
-                    <p className="mt-5 text-center text-xs text-[#8b97a8]">
+                    <p className="mt-4 text-center text-[10px] text-[#8b97a8]">
                         {isRegister
                             ? "Already have an account? "
                             : "Don't have an account? "}

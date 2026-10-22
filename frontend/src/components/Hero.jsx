@@ -1,25 +1,39 @@
+import { useNavigate } from "react-router-dom";
 import InterviewPreview from "./InterviewPreview";
 
 function Hero() {
+    const navigate = useNavigate();
+
+    function handleStartInterview() {
+        const token = localStorage.getItem("nexhire_token");
+        if (token) {
+            navigate("/interview/setup");
+        } else {
+            navigate("/login", {
+                state: { from: { pathname: "/interview/setup" } },
+            });
+        }
+    }
+
     return (
         <section
             className="
                 relative
                 flex
-                min-h-[100svh]
+                min-h-[88svh]
                 w-full
                 items-center
                 overflow-x-clip
                 px-4
-                pb-16
-                pt-28
+                pb-10
+                pt-20
                 sm:px-6
-                sm:pb-16
-                sm:pt-32
+                sm:pb-12
+                sm:pt-20
                 md:px-8
                 lg:px-10
-                lg:pb-20
-                lg:pt-32
+                lg:pb-14
+                lg:pt-22
                 xl:px-12
             "
         >
@@ -30,18 +44,18 @@ function Hero() {
                     absolute
                     left-1/2
                     top-[15%]
-                    h-[280px]
-                    w-[280px]
+                    h-[200px]
+                    w-[200px]
                     -translate-x-1/2
                     rounded-full
                     bg-black
-                    blur-[100px]
-                    sm:h-[400px]
-                    sm:w-[400px]
+                    blur-[80px]
+                    sm:h-[300px]
+                    sm:w-[300px]
                     lg:left-[25%]
                     lg:top-[20%]
-                    lg:h-[500px]
-                    lg:w-[500px]
+                    lg:h-[380px]
+                    lg:w-[380px]
                     lg:translate-x-0
                 "
             />
@@ -57,8 +71,8 @@ function Hero() {
                     md:grid-cols-[0.95fr_1.05fr]
                     md:items-center
                     md:gap-3
-                    lg:gap-8
-                    xl:gap-10
+                    lg:gap-6
+                    xl:gap-8
                 "
             >
                 {/* =================================================
@@ -78,7 +92,7 @@ function Hero() {
                     {/* Eyebrow */}
                     <div
                         className="
-                            mb-5
+                            mb-3
                             flex
                             items-center
                             justify-center
@@ -98,29 +112,28 @@ function Hero() {
 
                         <span
                             className="
-                                text-[8px]
+                                text-[9px]
                                 font-semibold
                                 uppercase
-                                tracking-[0.2em]
+                                tracking-[0.18em]
                                 text-[#00b88a]
-                                sm:text-[10px]
                             "
                         >
                             AI-Powered Mock Interviews
                         </span>
                     </div>
 
-                    {/* Heading */}
+                    {/* Heading — reduced from clamp(1.5rem,4vw,2rem) / xl:2.4rem */}
                     <h1
                         className="
-                            text-[clamp(1.5rem,4vw,2rem)]
+                            text-[clamp(1.25rem,3vw,1.6rem)]
                             font-semibold
-                            leading-[1.1]
+                            leading-[1.12]
                             tracking-[-0.03em]
                             text-[#f5f7fa]
-                            sm:text-[1.8rem]
-                            lg:text-[2.1rem]
-                            xl:text-[2.4rem]
+                            sm:text-[1.5rem]
+                            lg:text-[1.7rem]
+                            xl:text-[1.9rem]
                         "
                     >
                         Train for the Interview.
@@ -130,10 +143,10 @@ function Hero() {
                             className="
                                 font-normal
                                 italic
-                                text-[1.2rem]
+                                text-[1rem]
                                 text-[#8d98a8]
-                                sm:text-[1.3rem]
-                                lg:text-[1.35rem]
+                                sm:text-[1.1rem]
+                                lg:text-[1.15rem]
                             "
                         >
                             Perform like you're ready.
@@ -144,14 +157,14 @@ function Hero() {
                     <p
                         className="
                             mx-auto
-                            mt-5
+                            mt-3
                             max-w-lg
-                            text-[12px]
+                            text-[11px]
                             leading-5
                             text-[#8d98a8]
-                            sm:mt-6
-                            sm:text-[13px]
-                            sm:leading-6
+                            sm:mt-4
+                            sm:text-[12px]
+                            sm:leading-[1.6]
                             md:mx-0
                         "
                     >
@@ -163,70 +176,69 @@ function Hero() {
                     {/* ================= BUTTONS ================= */}
                     <div
                         className="
-                            mt-5
+                            mt-4
                             flex
                             flex-col
                             items-center
-                            gap-3
-                            sm:mt-8
+                            gap-2.5
+                            sm:mt-5
                             sm:flex-row
                             sm:justify-center
                             md:justify-start
                         "
                     >
-                        <a
-                            href="#start"
+                        <button
+                            type="button"
+                            onClick={handleStartInterview}
                             className="
                                 inline-flex
-                                h-9
+                                h-8
                                 w-fit
                                 shrink-0
                                 items-center
                                 justify-center
-                                gap-2
+                                gap-1.5
                                 whitespace-nowrap
-                                rounded-lg
+                                rounded-md
                                 bg-[#00b88a]
-                                px-4
+                                px-3.5
                                 text-[11px]
                                 font-semibold
                                 leading-none
                                 tracking-[-0.01em]
                                 text-white
-                                shadow-[0_4px_20px_rgba(0,184,138,0.12)]
                                 transition-all
-                                duration-300
+                                duration-200
                                 hover:bg-[#08c99a]
-                                hover:shadow-[0_6px_28px_rgba(0,184,138,0.22)]
                                 active:scale-[0.98]
                             "
                         >
                             Start Mock Interview
 
-                            <span className="text-[12px]">→</span>
-                        </a>
+                            <span className="text-[11px]">→</span>
+                        </button>
 
                         <a
                             href="#how-it-works"
                             className="
                                 inline-flex
-                                h-9
+                                h-8
                                 w-fit
                                 shrink-0
                                 items-center
                                 justify-center
                                 whitespace-nowrap
-                                rounded-lg
+                                rounded-md
                                 border
                                 border-white/[0.1]
-                                px-4
-                                text-[12px]
+                                px-3.5
+                                text-[11px]
                                 font-medium
                                 leading-none
                                 tracking-[-0.01em]
                                 text-[#aab4c2]
                                 transition-all
-                                duration-300
+                                duration-200
                                 hover:border-white/[0.18]
                                 hover:bg-white/[0.03]
                                 hover:text-white
@@ -239,18 +251,17 @@ function Hero() {
                     {/* ================= CAPABILITIES ================= */}
                     <div
                         className="
-                            mt-7
+                            mt-4
                             flex
                             flex-wrap
                             items-center
                             justify-center
                             gap-x-3
-                            gap-y-2
+                            gap-y-1.5
                             text-[9px]
                             text-[#667386]
-                            sm:mt-8
-                            sm:gap-x-4
-                            sm:text-[10px]
+                            sm:mt-5
+                            sm:gap-x-3.5
                             md:justify-start
                         "
                     >
@@ -270,11 +281,11 @@ function Hero() {
                 <div
                     className="
                         relative
-                        mt-12
+                        mt-8
                         flex
                         w-full
                         justify-center
-                        pb-6
+                        pb-4
                         md:mt-0
                         md:justify-end
                         md:pb-0
