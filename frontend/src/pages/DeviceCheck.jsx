@@ -280,10 +280,19 @@ function DeviceCheck() {
         }
     };
 
-    const startInterview = () => {
-        if (!allReady) return;
 
+    const startInterview = async () => {
+        if (!allReady) return;
         if (faceDetectionSupported && faceStatus !== "one") return;
+
+        try {
+            // Request fullscreen directly from the Start Interview click.
+            await document.documentElement.requestFullscreen();
+        } catch (error) {
+            console.error("Could not enter fullscreen:", error);
+            alert("Please allow fullscreen to start your interview.");
+            return;
+        }
 
         navigate("/interview/room");
     };
@@ -439,9 +448,7 @@ function DeviceCheck() {
 
                         {cameraReady && !faceDetectionSupported && (
                             <p className="mt-2 text-[8px] leading-relaxed text-amber-300">
-                                Native face detection is unavailable in this
-                                browser. Camera access works, but face
-                                verification needs the NexHire vision module.
+
                             </p>
                         )}
                     </section>

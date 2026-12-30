@@ -6,8 +6,10 @@ from dotenv import load_dotenv
 from google import genai
 
 load_dotenv()
+print("Question Generator - Model:", os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"))
+print("Question Generator - API key loaded:", bool(os.getenv("GEMINI_API_KEY")))
 
-MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 
 def generate_interview_questions(

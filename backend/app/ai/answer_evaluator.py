@@ -16,8 +16,10 @@ from dotenv import load_dotenv
 from google import genai
 
 load_dotenv()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
+print("Answer Evaluator - Model:", GEMINI_MODEL)
+print("Answer Evaluator - API key loaded:", bool(os.getenv("GEMINI_API_KEY")))
 
 class AnswerEvaluationError(RuntimeError):
     """Raised when a valid Gemini evaluation cannot be produced."""

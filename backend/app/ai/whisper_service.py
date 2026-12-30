@@ -1,38 +1,35 @@
+
 import os
-import tempfile
+import re
 import subprocess
+import tempfile
+import wave
 
+import numpy as np
 import whisper
-import librosa
+import imageio_ffmpeg
 
 
-# ============================================================
-# LOAD WHISPER MODEL
-# ============================================================
+# Get the exact FFmpeg executable bundled with ImageIO.
+FFMPEG_EXE = imageio_ffmpeg.get_ffmpeg_exe()
 
+# Load Whisper model once.
 model = whisper.load_model("base")
 
 
-# ============================================================
-# CONFIGURATION
-# ============================================================
-
 FILLER_WORDS = [
-    "um",
-    "uh",
-    "like",
-    "you know",
-    "actually",
-    "basically",
-    "so"
+    "um", "uh", "erm", "ah", "like",
+    "you know", "actually", "basically", "so"
 ]
 
 
-# ============================================================
-# EXTRACT AUDIO FROM VIDEO
-# ============================================================
+def extract_audio(source_path: str) -> str:
+    """Extract 16 kHz mono WAV audio from a browser recording."""
 
-def extract_audio(video_path):
+    if not os.path.isfile(source_path):
+        raise FileNotFoundError(
+            f"Recording not found: {source_path}"
+        )
 
     temp_audio = tempfile.NamedTemporaryFile(
         suffix=".wav",
@@ -40,257 +37,139 @@ def extract_audio(video_path):
     )
 
     audio_path = temp_audio.name
+    temp_audio.close()
 
-    command = [
-        "ffmpeg",
-        "-i",
-        video_path,
-        "-ar",
-        "16000",
-        "-ac",
-        "1",
-        "-y",
-        audio_path
-    ]
+    try:
+        subprocess.run(
+            [
+                FFMPEG_EXE,
+                "-hide_banner",
+                "-loglevel", "error",
+                "-nostdin",
+                "-i", source_path,
+                "-vn",
+                "-ar", "16000",
+                "-ac", "1",
+                "-c:a", "pcm_s16le",
+                "-y",
+                audio_path,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            check=True,
+        )
 
-    subprocess.run(
-        command,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL
-    )
+        return audio_path
 
-    return audio_path
+    except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+        if os.path.exists(audio_path):
+            os.remove(audio_path)
+
+        error_detail = (
+            exc.stderr.decode(errors="replace")
+            if isinstance(exc, subprocess.CalledProcessError)
+            and exc.stderr
+            else str(exc)
+        )
+
+        raise RuntimeError(
+            f"Audio extraction failed: {error_detail}"
+        ) from exc
 
 
-# ============================================================
-# FILLER WORD ANALYSIS
-# ============================================================
-
-def count_filler_words(text):
+def count_filler_words(text: str) -> int:
+    """Count filler words without matching partial words."""
 
     text = text.lower()
-
     count = 0
 
-    for word in FILLER_WORDS:
-        count += text.count(word)
+    for phrase in FILLER_WORDS:
+        pattern = r"\b" + re.escape(phrase) + r"\b"
+        count += len(re.findall(pattern, text))
 
     return count
 
 
-# ============================================================
-# SPEAKING RATE
-# ============================================================
-
-def calculate_wpm(text, duration):
-
+def calculate_wpm(text: str, duration: float) -> float:
     words = len(text.split())
 
-    if duration == 0:
-        return 0
-
-    return words / (duration / 60)
-
-
-# ============================================================
-# PAUSE DETECTION
-# ============================================================
-
-def detect_pauses(audio, sr):
-
-    intervals = librosa.effects.split(
-        audio,
-        top_db=25
-    )
-
-    pause_count = 0
-    total_pause_duration = 0
-
-    for i in range(len(intervals) - 1):
-
-        current_end = intervals[i][1]
-        next_start = intervals[i + 1][0]
-
-        pause_duration = (
-            next_start - current_end
-        ) / sr
-
-        if pause_duration > 0.5:
-
-            pause_count += 1
-            total_pause_duration += pause_duration
-
-    average_pause = 0
-
-    if pause_count > 0:
-        average_pause = (
-            total_pause_duration /
-            pause_count
-        )
-
     return (
-        pause_count,
-        total_pause_duration,
-        average_pause
+        words / (duration / 60)
+        if duration > 0 else 0.0
     )
 
 
-# ============================================================
-# GENERATE REPORT
-# ============================================================
+def detect_pauses(audio_path: str) -> tuple[int, float, float]:
+    """Placeholder pause detection."""
 
-def generate_report(video_path):
-
-    audio_path = extract_audio(video_path)
-
-    result = model.transcribe(audio_path)
-
-    transcript = result["text"]
-
-    audio, sr = librosa.load(
-        audio_path,
-        sr=None
-    )
-
-    duration = librosa.get_duration(
-        y=audio,
-        sr=sr
-    )
-
-    filler_count = count_filler_words(
-        transcript
-    )
-
-    word_count = len(
-        transcript.split()
-    )
-
-    wpm = calculate_wpm(
-        transcript,
-        duration
-    )
-
-    (
-        pause_count,
-        total_pause_duration,
-        average_pause
-    ) = detect_pauses(
-        audio,
-        sr
-    )
-
-    if os.path.exists(audio_path):
-        os.remove(audio_path)
-
-    report = {
-        "transcript": transcript,
-        "duration": round(duration, 2),
-        "word_count": word_count,
-        "wpm": round(wpm, 2),
-        "filler_words": filler_count,
-        "pause_count": pause_count,
-        "total_pause_duration":
-            round(total_pause_duration, 2),
-        "average_pause":
-            round(average_pause, 2)
-    }
-
-    return report
+    return (0, 0.0, 0.0)
 
 
-# ============================================================
-# TEST
-# ============================================================
+def generate_report(recording_path: str) -> dict:
+    """Transcribe a browser recording and calculate speech metrics."""
 
-if __name__ == "__main__":
+    audio_path = None
 
-    report = generate_report(
-        "interview.mp4"
-    )
+    try:
+        # Convert browser recording into 16 kHz mono WAV.
+        audio_path = extract_audio(recording_path)
 
-    print("\n===== TRANSCRIPT =====\n")
+        # Read WAV directly instead of invoking FFmpeg through Whisper.
+        with wave.open(audio_path, "rb") as wf:
+            sample_rate = wf.getframerate()
+            channels = wf.getnchannels()
+            sample_width = wf.getsampwidth()
+            frames = wf.getnframes()
 
-    print(
-        report["transcript"]
-    )
+            raw_audio = wf.readframes(frames)
 
-    print(
-        "\n===== INTERVIEW REPORT =====\n"
-    )
+        if sample_rate != 16000 or channels != 1 or sample_width != 2:
+            raise ValueError(
+                "Expected 16 kHz, mono, 16-bit PCM WAV audio."
+            )
 
-    print(
-        f"Duration: {report['duration']} sec"
-    )
-
-    print(
-        f"Word Count: {report['word_count']}"
-    )
-
-    print(
-        f"Speaking Rate: {report['wpm']} WPM"
-    )
-
-    print(
-        f"Filler Words: {report['filler_words']}"
-    )
-
-    print(
-        f"Pause Count: {report['pause_count']}"
-    )
-
-    print(
-        f"Total Pause Duration: "
-        f"{report['total_pause_duration']} sec"
-    )
-
-    print(
-        f"Average Pause: "
-        f"{report['average_pause']} sec"
-    )
-
-    print("\n===== FEEDBACK =====\n")
-
-    if report["wpm"] < 100:
-        print(
-            "Speaking speed is slow."
+        # Convert PCM audio into normalized float32 samples.
+        audio = (
+            np.frombuffer(raw_audio, dtype=np.int16)
+            .astype(np.float32) / 32768.0
         )
 
-    elif report["wpm"] <= 160:
-        print(
-            "Speaking speed is good."
+        duration = len(audio) / sample_rate
+
+        # Whisper accepts a NumPy audio array directly.
+        result = model.transcribe(
+            audio,
+            language="en",
+            fp16=False,
+            verbose=False,
         )
 
-    else:
-        print(
-            "Speaking speed is too fast."
+        transcript = (
+            result.get("text") or ""
+        ).strip()
+
+        word_count = len(transcript.split())
+        filler_count = count_filler_words(transcript)
+
+        pause_count, total_pause, average_pause = detect_pauses(
+            audio_path
         )
 
-    if report["filler_words"] <= 3:
-        print(
-            "Low filler-word usage."
-        )
+        return {
+            "transcript": transcript,
+            "duration": round(duration, 2),
+            "word_count": word_count,
+            "wpm": round(
+                calculate_wpm(transcript, duration), 2
+            ),
+            "filler_words": filler_count,
+            "pause_count": pause_count,
+            "total_pause_duration": round(total_pause, 2),
+            "average_pause": round(average_pause, 2),
+            "transcription_model": "whisper-base",
+        }
 
-    elif report["filler_words"] <= 8:
-        print(
-            "Moderate filler-word usage."
-        )
-
-    else:
-        print(
-            "High filler-word usage."
-        )
-
-    if report["average_pause"] < 1:
-        print(
-            "Pause control is good."
-        )
-
-    elif report["average_pause"] < 3:
-        print(
-            "Moderate pauses detected."
-        )
-
-    else:
-        print(
-            "Long pauses detected."
-        )
+    finally:
+        # Always clean up the temporary WAV file.
+        if audio_path and os.path.exists(audio_path):
+            os.remove(audio_path)

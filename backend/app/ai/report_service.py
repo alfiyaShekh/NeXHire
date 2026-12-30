@@ -76,8 +76,11 @@ def generate_interview_report(
                 "question_number": answer.get("question_number"),
                 "question": answer.get("question"),
                 "transcript": answer.get("transcript"),
-                "evaluation": answer.get("evaluation", {}),
+                "evaluation": answer.get("evaluation") or {},
+                "evaluation_status": answer.get("evaluation_status", "completed"),
+                "evaluation_error": answer.get("evaluation_error"),
                 "submitted_at": answer.get("submitted_at"),
+                "evaluated_at": answer.get("evaluated_at"),
             }
             for answer in answers
         ],

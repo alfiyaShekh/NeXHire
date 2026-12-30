@@ -192,8 +192,28 @@ export default function InterviewRoom() {
     const transcriptionActiveRef = useRef(false);
     const recordingActiveRef = useRef(false);
     const frameBusyRef = useRef(false);
+    // Aggregated observations for the final report. These are sample-based metrics,
+    // not a claim about a candidate's internal confidence or intent.
+    const cameraMetricsRef = useRef({
+        eyeContactValid: 0,
+        eyeContactPositive: 0,
+        headPoseValid: 0,
+        facingCameraPositive: 0,
+        samples: 0,
+    });
+    const voiceMetricsRef = useRef({
+        analyzedAnswers: 0,
+        totalWords: 0,
+        totalDurationSeconds: 0,
+        fillerWords: 0,
+    });
+    const submittedVoiceMetricQuestionsRef = useRef(new Set());
     const submittingRef = useRef(false);
+    const reportSubmittingRef = useRef(false);
     const endEarlySubmittingRef = useRef(false);
+    const previousFaceViolationRef = useRef(false);
+    const fullscreenWasActiveRef = useRef(false);
+    const violationBusyRef = useRef(false);
 
     const [setup] = useState(loadSetup);
     const [sessionId] = useState(() => sessionStorage.getItem("nexhire_interview_session_id") || "");
@@ -203,6 +223,8 @@ export default function InterviewRoom() {
     const [questionsLoading, setQuestionsLoading] = useState(() => loadQuestions().length === 0);
     const [questionsError, setQuestionsError] = useState("");
     const [answerSubmitting, setAnswerSubmitting] = useState(false);
+    const [reportSubmitting, setReportSubmitting] = useState(false);
+    const [pendingTranscriptions, setPendingTranscriptions] = useState(new Set());
     const [answerError, setAnswerError] = useState("");
     const [answerEvaluation, setAnswerEvaluation] = useState(null);
     const [elapsed, setElapsed] = useState(0);
@@ -224,7 +246,10 @@ export default function InterviewRoom() {
     const [showBreak, setShowBreak] = useState(false);
     const [showEndConfirm, setShowEndConfirm] = useState(false);
     const [showWarning, setShowWarning] = useState(false);
-    const [warnings, setWarnings] = useState(0);
+    const [warnings, setWarnings] = useState(() => {
+        const saved = Number(sessionStorage.getItem("nexhire_proctoring_warnings") || 0);
+        return Number.isFinite(saved) ? Math.max(0, Math.min(MAX_WARNINGS, saved)) : 0;
+    });
     const [tipsVisible, setTipsVisible] = useState(true);
     const [fullscreen, setFullscreen] = useState(false);
     // answers: { [questionIndex]: { transcript, evaluation, submittedAt, audioSize, ... } }
@@ -266,11 +291,132 @@ export default function InterviewRoom() {
     useEffect(() => { questionIndexRef.current = questionIndex; }, [questionIndex]);
     useEffect(() => { cameraOnRef.current = cameraOn; }, [cameraOn]);
     useEffect(() => { micOnRef.current = micOn; }, [micOn]);
+    useEffect(() => { warningsRef.current = warnings; sessionStorage.setItem("nexhire_proctoring_warnings", String(warnings)); }, [warnings]);
+
+    // Keep answer feedback in sync while Gemini evaluates submitted transcripts.
+    // The transcript is already safely stored in MongoDB; this only refreshes status/results.
+    useEffect(() => {
+        if (!sessionId) return undefined;
+        let active = true;
+        const refreshEvaluations = async () => {
+            try {
+                const response = await fetch(
+                    `${API}/api/interview/${encodeURIComponent(sessionId)}/evaluations`,
+                );
+                if (!response.ok) return;
+                const data = await response.json();
+                if (!active || !Array.isArray(data.answers)) return;
+
+                setAnswers((old) => {
+                    const next = { ...old };
+                    for (const item of data.answers) {
+                        const index = Number(item.question_number) - 1;
+                        if (!Number.isInteger(index) || index < 0) continue;
+                        next[index] = {
+                            ...(next[index] || {}),
+                            evaluation: item.evaluation || null,
+                            evaluationStatus: item.evaluation_status || "pending",
+                            evaluationError: item.evaluation_error || "",
+                        };
+                    }
+                    return next;
+                });
+                setSubmitted((old) => {
+                    const next = new Set(old);
+                    data.answers.forEach((item) => {
+                        const index = Number(item.question_number) - 1;
+                        if (Number.isInteger(index) && index >= 0) next.add(index);
+                    });
+                    return next;
+                });
+
+                const current = data.answers.find(
+                    (item) => Number(item.question_number) === questionIndexRef.current + 1,
+                );
+                if (current) {
+                    setAnswerEvaluation({
+                        ...(current.evaluation || {}),
+                        evaluation_status: current.evaluation_status || "pending",
+                        evaluation_error: current.evaluation_error || null,
+                    });
+                }
+            } catch {
+                // Polling is best-effort; the submission itself is already persisted.
+            }
+        };
+
+        refreshEvaluations();
+        const timer = window.setInterval(refreshEvaluations, 1800);
+        return () => {
+            active = false;
+            window.clearInterval(timer);
+        };
+    }, [sessionId]);
 
     const addLog = useCallback((message) => {
         const time = fmt(Math.floor((Date.now() - sessionStartRef.current) / 1000));
         setLogs((old) => [{ id: `${Date.now()}-${Math.random()}`, time, message }, ...old].slice(0, 30));
     }, []);
+
+    // Persist every proctoring violation on the backend and in this browser session.
+    const recordViolation = useCallback(async (eventType, details = "") => {
+        if (finishedRef.current || violationBusyRef.current) return;
+        violationBusyRef.current = true;
+        const eventId = `${sessionId || "session"}-${eventType}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+        let nextCount = Math.min(MAX_WARNINGS, warningsRef.current + 1);
+        let terminated = nextCount >= MAX_WARNINGS;
+        try {
+            const response = await fetch(`${API}/api/interview/${encodeURIComponent(sessionId)}/violation`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ event_id: eventId, event_type: eventType, details }),
+            });
+            const data = await response.json().catch(() => ({}));
+            if (response.ok) {
+                nextCount = Math.max(0, Math.min(MAX_WARNINGS, Number(data.warning_count ?? nextCount)));
+                terminated = Boolean(data.terminated) || nextCount >= MAX_WARNINGS;
+            } else {
+                addLog(`Backend could not persist ${eventType} warning (HTTP ${response.status}); keeping a local count.`);
+            }
+        } catch {
+            addLog(`Backend unavailable while saving ${eventType} warning; keeping a local count.`);
+        } finally {
+            violationBusyRef.current = false;
+        }
+        warningsRef.current = nextCount;
+        setWarnings(nextCount);
+        sessionStorage.setItem("nexhire_proctoring_warnings", String(nextCount));
+        addLog(`${details || eventType} — warning ${nextCount}/${MAX_WARNINGS}`);
+        if (terminated) {
+            finishedRef.current = true;
+            try {
+                await waitForEvaluations();
+                const response = await fetch(`${API}/api/interview/${encodeURIComponent(sessionId)}/report`);
+                const data = await response.json().catch(() => ({}));
+                if (response.ok) sessionStorage.setItem("nexhire_interview_report", JSON.stringify(data.report || data));
+            } catch { /* local summary below remains available */ }
+            const localReport = {
+                role, experience, interviewType, difficulty,
+                totalQuestions: questions.length, completedQuestions: submitted.size,
+                durationSeconds: elapsed,
+                answers: Object.entries(answers).map(([index, answer]) => ({
+                    questionNumber: Number(index) + 1,
+                    question: questions[Number(index)] || "Question unavailable",
+                    ...answer,
+                })),
+                attentionEvents: logs, warnings: nextCount, maxWarnings: MAX_WARNINGS,
+                endReason: `Interview terminated after ${MAX_WARNINGS} proctoring warnings (${eventType}).`,
+                monitoringStatus: monitorStatus, visionResults: visionData,
+                visionBackendError: backendError || null, finishedAt: new Date().toISOString(),
+            };
+            sessionStorage.setItem("nexhire_interview_local_summary", JSON.stringify(localReport));
+            if (document.fullscreenElement) document.exitFullscreen().catch(() => { });
+            localStorage.setItem("nexhire_last_interview_completed", new Date().toISOString());
+            navigate("/interview/report", { replace: true });
+        } else {
+            setShowWarning(true);
+        }
+    }, [sessionId, addLog, role, experience, interviewType, difficulty, questions, submitted, answers, elapsed, logs, monitorStatus, visionData, backendError, navigate]);
 
     useEffect(() => {
         if (!sessionId) {
@@ -376,7 +522,29 @@ export default function InterviewRoom() {
                 if (!payload.success || !payload.result) throw new Error("Vision API returned no analysis result.");
                 setVisionData(payload.result);
                 setBackendError("");
-                const candidate = payload.result.candidate;
+                const result = payload.result;
+                const candidate = result.candidate;
+
+                // Count only observations the backend marks as allowed for the locked candidate.
+                if (candidate?.analysis_allowed) {
+                    const metrics = cameraMetricsRef.current;
+                    metrics.samples += 1;
+
+                    const eye = result.eye_contact;
+                    if (eye?.valid === true) {
+                        metrics.eyeContactValid += 1;
+                        const eyeState = String(eye.state || "").toLowerCase().replace(/[_-]+/g, " ");
+                        if (eyeState.includes("contact") || eyeState.includes("looking at camera") || eyeState.includes("looking at screen") || eyeState.includes("direct")) {
+                            metrics.eyeContactPositive += 1;
+                        }
+                    }
+
+                    const head = result.head_pose;
+                    if (head?.valid === true) {
+                        metrics.headPoseValid += 1;
+                        if (head.facing_camera === true) metrics.facingCameraPositive += 1;
+                    }
+                }
                 setMonitorStatus(candidate?.analysis_allowed ? "AI monitoring active" : candidate?.status || "Detecting candidate...");
             } catch (error) {
                 if (!active) return;
@@ -430,23 +598,16 @@ export default function InterviewRoom() {
         };
     }, [micOn, stream]);
 
-    // Focus warnings.
+    // Tab/window focus violations: one event per away/return cycle.
     useEffect(() => {
         const handleLeave = () => {
             if (awayRef.current || finishedRef.current || Date.now() - mountedAtRef.current < GRACE_MS) return;
             awayRef.current = true;
-            warningsRef.current += 1;
-            setWarnings(warningsRef.current);
-            addLog(`Left interview tab/window — warning ${warningsRef.current}/${MAX_WARNINGS}`);
+            void recordViolation("TAB_SWITCH", "Left interview tab/window");
         };
         const handleReturn = () => {
             if (!awayRef.current || finishedRef.current) return;
             awayRef.current = false;
-            if (warningsRef.current >= MAX_WARNINGS) {
-                finishRef.current(`Interview ended automatically after ${MAX_WARNINGS} tab/window warnings.`);
-            } else {
-                setShowWarning(true);
-            }
         };
         const onVisibility = () => document.hidden ? handleLeave() : handleReturn();
         document.addEventListener("visibilitychange", onVisibility);
@@ -457,13 +618,32 @@ export default function InterviewRoom() {
             window.removeEventListener("blur", handleLeave);
             window.removeEventListener("focus", handleReturn);
         };
-    }, [addLog]);
+    }, [recordViolation]);
 
+    // Count leaving fullscreen only when fullscreen was previously active.
     useEffect(() => {
-        const fn = () => setFullscreen(Boolean(document.fullscreenElement));
+        const fn = () => {
+            const isFullscreen = Boolean(document.fullscreenElement);
+            setFullscreen(isFullscreen);
+            if (fullscreenWasActiveRef.current && !isFullscreen && !finishedRef.current && Date.now() - mountedAtRef.current >= GRACE_MS) {
+                void recordViolation("FULLSCREEN_EXIT", "Exited fullscreen mode");
+            }
+            fullscreenWasActiveRef.current = isFullscreen;
+        };
         document.addEventListener("fullscreenchange", fn);
         return () => document.removeEventListener("fullscreenchange", fn);
-    }, []);
+    }, [recordViolation]);
+
+    // Multiple-face warning is recorded only on transition into the condition, not every frame.
+    useEffect(() => {
+        const multipleFaces = cameraOn && Boolean(stream) && (
+            detectedFaceCount >= 2 || candidateStatus === "MULTIPLE_FACES_DETECTED"
+        );
+        if (multipleFaces && !previousFaceViolationRef.current && Date.now() - mountedAtRef.current >= GRACE_MS) {
+            void recordViolation("MULTIPLE_FACES", `Multiple faces detected (${Math.max(detectedFaceCount, 2)})`);
+        }
+        previousFaceViolationRef.current = multipleFaces;
+    }, [cameraOn, stream, detectedFaceCount, candidateStatus, recordViolation]);
 
     // Live transcription.
     const stopLiveTranscription = () => {
@@ -526,7 +706,7 @@ export default function InterviewRoom() {
     };
 
     const startRecording = async () => {
-        if (answerSubmitting) return;
+        if (answerSubmitting || pendingTranscriptions.has(questionIndexRef.current)) return;
         if (!micOn) { setDeviceError("Turn on the microphone before recording."); return; }
         if (typeof MediaRecorder === "undefined") { setDeviceError("Recording is not supported in this browser."); return; }
         let active = streamRef.current;
@@ -571,6 +751,7 @@ export default function InterviewRoom() {
                         transcript: transcriptBaseRef.current.trim(),
                         audioSize: blob.size,
                         audioType: blob.type,
+                        audioBlob: blob,
                         duration: recordingSecondsRef.current,
                         savedAt: new Date().toISOString(),
                     },
@@ -673,11 +854,16 @@ export default function InterviewRoom() {
             transcriptBaseRef.current = "";
             setLiveTranscript("");
         }
-        setRecordedBlob(null);
-        setRecordedUrl("");
-        setRecordingSeconds(0);
-        recordingSecondsRef.current = 0;
-        setShowPlayback(false);
+        const previousUrl = blobUrlRef.current;
+        if (previousUrl) URL.revokeObjectURL(previousUrl);
+        const savedAudio = saved?.audioBlob || null;
+        const restoredUrl = savedAudio ? URL.createObjectURL(savedAudio) : "";
+        blobUrlRef.current = restoredUrl || null;
+        setRecordedBlob(savedAudio);
+        setRecordedUrl(restoredUrl);
+        setRecordingSeconds(Number(saved?.duration || 0));
+        recordingSecondsRef.current = Number(saved?.duration || 0);
+        setShowPlayback(Boolean(savedAudio));
         setTranscriptionStatus("idle");
         setTranscriptionError("");
         setDeviceError("");
@@ -702,67 +888,172 @@ export default function InterviewRoom() {
        the backend enforces sequential ordering,
        so we track and show the right error.
     ────────────────────────────────────────── */
-    const submitCurrentAnswer = async () => {
-        if (submittingRef.current || answerSubmitting) return;
-        if (!sessionId) { setAnswerError("Interview session ID is missing. Return to setup and start a new interview."); return; }
-        if (recording) { setAnswerError("Stop recording before submitting your answer."); return; }
+    const pollTranscriptionJob = async ({ jobId, submittedIndex, submittedQuestionNumber, answerDurationSeconds }) => {
+        try {
+            let job = null;
+            while (true) {
+                let statusResponse;
+                try {
+                    statusResponse = await fetch(
+                        `${API}/api/interview/${encodeURIComponent(sessionId)}/transcription/${encodeURIComponent(jobId)}`
+                    );
+                } catch {
+                    // A temporary network interruption must not release this question
+                    // for a duplicate submission while its backend job is still running.
+                    await new Promise((resolve) => window.setTimeout(resolve, 2000));
+                    continue;
+                }
+                const statusData = await statusResponse.json().catch(() => ({}));
+                if (!statusResponse.ok) {
+                    if (statusResponse.status >= 500) {
+                        await new Promise((resolve) => window.setTimeout(resolve, 2000));
+                        continue;
+                    }
+                    throw new Error(statusData.detail || "Could not check transcription status.");
+                }
+                job = statusData;
+                if (job.status === "completed" || job.status === "failed") break;
+                await new Promise((resolve) => window.setTimeout(resolve, 900));
+            }
 
-        // If already submitted, don't re-submit
+            if (job.status === "failed") {
+                throw new Error(job.error || "Whisper could not transcribe this answer. Return to this question and retry.");
+            }
+
+            const answer = job.answer || {};
+            const transcript = String(answer.transcript || "").trim();
+            if (!transcript) throw new Error("Whisper completed without returning a transcript.");
+
+            const transcriptWordCount = transcript.split(/\s+/).filter(Boolean).length;
+            const fillerWordMatches = transcript.match(/\b(um+|uh+|erm+|ah+|like|basically|actually)\b/gi) || [];
+            const evaluationStatus = answer.evaluation_status || "pending";
+
+            setAnswers((old) => ({
+                ...old,
+                [submittedIndex]: {
+                    ...(old[submittedIndex] || {}),
+                    transcript,
+                    audioBlob: null,
+                    evaluation: null,
+                    evaluationStatus,
+                    submittedAt: answer.submitted_at || new Date().toISOString(),
+                },
+            }));
+            setSubmitted((old) => {
+                const next = new Set(old);
+                next.add(submittedIndex);
+                return next;
+            });
+            setSkipped((old) => {
+                const next = new Set(old);
+                next.delete(submittedIndex);
+                return next;
+            });
+
+            if (questionIndexRef.current === submittedIndex) {
+                transcriptBaseRef.current = transcript;
+                setLiveTranscript(transcript);
+                setAnswerEvaluation({ ...answer, evaluation_status: evaluationStatus });
+            }
+
+            if (!submittedVoiceMetricQuestionsRef.current.has(submittedQuestionNumber)) {
+                submittedVoiceMetricQuestionsRef.current.add(submittedQuestionNumber);
+                if (answerDurationSeconds > 0) {
+                    const voice = voiceMetricsRef.current;
+                    voice.analyzedAnswers += 1;
+                    voice.totalWords += transcriptWordCount;
+                    voice.totalDurationSeconds += answerDurationSeconds;
+                    voice.fillerWords += fillerWordMatches.length;
+                }
+            }
+
+            addLog(`Whisper transcript saved for question ${submittedQuestionNumber}; Gemini evaluation started`);
+            if (job.completed) void fetchFinalReport();
+        } catch (error) {
+            addLog(`Transcription issue for question ${submittedQuestionNumber}: ${error?.message || "Unknown error"}`);
+            if (questionIndexRef.current === submittedIndex) {
+                setAnswerError(error?.message || "Whisper could not transcribe this answer.");
+            }
+        } finally {
+            setPendingTranscriptions((old) => {
+                const next = new Set(old);
+                next.delete(submittedIndex);
+                return next;
+            });
+        }
+    };
+
+    const submitCurrentAnswer = async () => {
+        if (submittingRef.current || answerSubmitting || pendingTranscriptions.has(questionIndex)) return;
+
+        if (!sessionId) {
+            setAnswerError("Interview session ID is missing. Return to setup and start a new interview.");
+            return;
+        }
+        if (recording) {
+            setAnswerError("Stop recording before submitting your answer.");
+            return;
+        }
+        if (!recordedBlob) {
+            setAnswerError("No audio recording found. Please record your answer first.");
+            return;
+        }
         if (submitted.has(questionIndex)) {
             setAnswerError("This question has already been submitted. Move to the next unanswered question.");
             return;
         }
 
-        const transcript = (liveTranscript || answers[questionIndex]?.transcript || "").trim();
-        if (!transcript) {
-            setAnswerError("No transcript was captured. Record your answer and speak clearly before continuing.");
-            return;
-        }
+        const submittedIndex = questionIndex;
+        const submittedQuestionNumber = submittedIndex + 1;
+        const answerDurationSeconds = Number(
+            answers[submittedIndex]?.duration || recordingSecondsRef.current || 0
+        );
+        const audioToSubmit = recordedBlob;
+        const extension = audioToSubmit.type.includes("ogg") ? "ogg"
+            : audioToSubmit.type.includes("mp4") ? "mp4"
+                : audioToSubmit.type.includes("wav") ? "wav" : "webm";
 
         submittingRef.current = true;
         setAnswerSubmitting(true);
         setAnswerError("");
+
         try {
-            const response = await fetch(`${API}/api/interview/${encodeURIComponent(sessionId)}/answer`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ question_number: questionIndex + 1, transcript }),
-            });
+            const formData = new FormData();
+            formData.append("file", audioToSubmit, `answer_q${submittedQuestionNumber}.${extension}`);
+            formData.append("question_number", String(submittedQuestionNumber));
+
+            const response = await fetch(
+                `${API}/api/interview/${encodeURIComponent(sessionId)}/answer/audio`,
+                { method: "POST", body: formData }
+            );
             const data = await response.json().catch(() => ({}));
             if (!response.ok) {
                 const detail = typeof data.detail === "string"
                     ? data.detail
-                    : data.detail?.message || "The backend could not evaluate this answer.";
+                    : data.detail?.message || "The backend could not accept this answer.";
                 throw new Error(detail);
             }
-            if (data.success === false) throw new Error(data.message || "The backend did not accept this answer.");
+            if (!data.job_id) throw new Error("The backend did not return a transcription job ID.");
 
-            setAnswerEvaluation(data.answer || data.evaluation || null);
-            setAnswers((old) => ({
-                ...old,
-                [questionIndex]: {
-                    ...(old[questionIndex] || {}),
-                    transcript,
-                    evaluation: data.answer || data.evaluation || null,
-                    submittedAt: new Date().toISOString(),
-                },
-            }));
-            setSubmitted((old) => { const n = new Set(old); n.add(questionIndex); return n; });
-            // Remove from skipped if it was previously skipped
-            setSkipped((old) => { const n = new Set(old); n.delete(questionIndex); return n; });
-            addLog(`Submitted answer ${questionIndex + 1} for AI evaluation`);
+            // The backend has durably reserved this question and advanced the interview index.
+            setPendingTranscriptions((old) => new Set(old).add(submittedIndex));
+            setAnswerSubmitting(false);
+            submittingRef.current = false;
+            addLog(`Audio accepted for question ${submittedQuestionNumber}; Whisper transcription started in background`);
 
-            if (data.completed) {
-                await fetchFinalReport();
-                return;
-            }
+            const nextUnanswered = findNextUnanswered(
+                submittedIndex,
+                new Set([...submitted, ...pendingTranscriptions, submittedIndex])
+            );
+            if (nextUnanswered !== null) moveQuestion(nextUnanswered);
 
-            // Auto-advance to next unanswered question (if any)
-            const nextUnanswered = findNextUnanswered(questionIndex, new Set([...submitted, questionIndex]));
-            if (nextUnanswered !== null) {
-                moveQuestion(nextUnanswered);
-            }
-            // else stay put — candidate will hit "Submit & Finish"
+            // Do not await Whisper here: the candidate can record and submit the next answer.
+            void pollTranscriptionJob({
+                jobId: data.job_id,
+                submittedIndex,
+                submittedQuestionNumber,
+                answerDurationSeconds,
+            });
         } catch (error) {
             setAnswerError(error?.message || "Unable to submit the answer. Check that the backend is running.");
         } finally {
@@ -783,27 +1074,147 @@ export default function InterviewRoom() {
         return null;
     }
 
-    async function fetchFinalReport() {
-        try {
-            const response = await fetch(`${API}/api/interview/${encodeURIComponent(sessionId)}/report`);
+    async function waitForEvaluations(timeoutMs = 120000) {
+        if (!sessionId) throw new Error("Interview session ID is missing.");
+        const startedAt = Date.now();
+
+        while (Date.now() - startedAt < timeoutMs) {
+            const response = await fetch(
+                `${API}/api/interview/${encodeURIComponent(sessionId)}/evaluations`,
+            );
             const data = await response.json().catch(() => ({}));
             if (!response.ok) {
-                const detail = typeof data.detail === "string" ? data.detail : "The final report is not available yet.";
+                throw new Error(data.detail?.message || data.detail || "Could not check answer evaluation status.");
+            }
+            if (Number(data.pending_count || 0) === 0) return data;
+            await new Promise((resolve) => window.setTimeout(resolve, 1000));
+        }
+        throw new Error("AI evaluation is taking longer than expected. Your answers are saved; please retry opening the report shortly.");
+    }
+
+    async function persistPerformanceMetrics() {
+        if (!sessionId) return;
+
+        const camera = cameraMetricsRef.current;
+        const voice = voiceMetricsRef.current;
+        const cameraMetrics = {
+            measurement_method: "valid_backend_observations",
+            valid_samples: camera.samples,
+            eye_contact_valid_samples: camera.eyeContactValid,
+            eye_contact_positive_samples: camera.eyeContactPositive,
+            eye_contact_percentage: camera.eyeContactValid > 0
+                ? Number(((camera.eyeContactPositive / camera.eyeContactValid) * 100).toFixed(2))
+                : null,
+            head_pose_valid_samples: camera.headPoseValid,
+            facing_camera_samples: camera.facingCameraPositive,
+            facing_camera_percentage: camera.headPoseValid > 0
+                ? Number(((camera.facingCameraPositive / camera.headPoseValid) * 100).toFixed(2))
+                : null,
+        };
+        const voiceMetrics = {
+            measurement_method: "submitted_transcript_and_recording_duration",
+            analyzed_answers: voice.analyzedAnswers,
+            total_words: voice.totalWords,
+            total_duration_seconds: Number(voice.totalDurationSeconds.toFixed(2)),
+            words_per_minute: voice.totalDurationSeconds > 0
+                ? Number(((voice.totalWords / voice.totalDurationSeconds) * 60).toFixed(2))
+                : null,
+            filler_word_count: voice.fillerWords,
+            filler_word_note: "Approximate transcript-based count; depends on speech-recognition transcript accuracy.",
+        };
+
+        const response = await fetch(`${API}/api/interview/${encodeURIComponent(sessionId)}/metrics`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ camera_metrics: cameraMetrics, voice_metrics: voiceMetrics }),
+        });
+        if (!response.ok) {
+            const data = await response.json().catch(() => ({}));
+            throw new Error(typeof data.detail === "string" ? data.detail : `Metrics save failed (HTTP ${response.status}).`);
+        }
+    }
+
+    async function fetchFinalReport() {
+        if (reportSubmittingRef.current || finishedRef.current) return;
+        reportSubmittingRef.current = true;
+        setReportSubmitting(true);
+        setAnswerError("");
+        try {
+            console.log("[REPORT] Starting final report generation");
+
+            await waitForEvaluations();
+            console.log("[REPORT] Evaluations completed");
+
+            await persistPerformanceMetrics();
+            console.log("[REPORT] Metrics persisted");
+
+            console.log("[REPORT] Session ID:", sessionId);
+
+            const response = await fetch(
+                `${API}/api/interview/${encodeURIComponent(sessionId)}/report`
+            );
+
+            console.log("[REPORT] API status:", response.status);
+
+            const data = await response.json().catch(() => ({}));
+
+            console.log("[REPORT] API response:", data);
+
+            if (!response.ok) {
+                const detail = typeof data.detail === "string"
+                    ? data.detail
+                    : "The final report is not available yet.";
+
                 throw new Error(detail);
             }
+
             const report = data.report || data;
-            sessionStorage.setItem("nexhire_interview_report", JSON.stringify(report));
-            sessionStorage.setItem("nexhire_interview_local_summary", JSON.stringify({
-                role, experience, interviewType, difficulty,
-                durationSeconds: elapsed, attentionEvents: logs,
-                warnings: warningsRef.current, monitoringStatus: monitorStatus,
-                visionResults: visionData, finishedAt: new Date().toISOString(),
-            }));
+
+            console.log("[REPORT] Performance metrics:", report.performance_metrics);
+
+            sessionStorage.setItem(
+                "nexhire_interview_report",
+                JSON.stringify(report)
+            );
+
+            sessionStorage.setItem(
+                "nexhire_interview_local_summary",
+                JSON.stringify({
+                    role,
+                    experience,
+                    interviewType,
+                    difficulty,
+                    durationSeconds: elapsed,
+                    attentionEvents: logs,
+                    warnings: warningsRef.current,
+                    monitoringStatus: monitorStatus,
+                    visionResults: visionData,
+                    finishedAt: new Date().toISOString(),
+                })
+            );
+
             finishedRef.current = true;
-            if (document.fullscreenElement) document.exitFullscreen().catch(() => { });
-            navigate("/interview/report");
+
+            if (document.fullscreenElement) {
+                document.exitFullscreen().catch(() => { });
+            }
+
+            localStorage.setItem(
+                "nexhire_last_interview_completed",
+                new Date().toISOString()
+            );
+
+            navigate("/interview/report", { replace: true });
+
         } catch (error) {
-            setAnswerError(`Answer was submitted, but the final report could not be loaded: ${error.message}`);
+            console.error("[REPORT] Generation failed:", error);
+
+            setAnswerError(
+                `Answer was submitted, but the final report could not be loaded: ${error.message}`
+            );
+        } finally {
+            reportSubmittingRef.current = false;
+            setReportSubmitting(false);
         }
     }
 
@@ -813,6 +1224,10 @@ export default function InterviewRoom() {
     ────────────────────────────────────────── */
     const handleFinishClick = () => {
         if (recording) { setAnswerError("Stop recording before finishing the interview."); return; }
+        if (pendingTranscriptions.size > 0) {
+            setAnswerError("Please wait for submitted answers to finish transcribing before finishing the interview.");
+            return;
+        }
         // Collect unanswered indices
         const unansweredIndices = questions.map((_, i) => i).filter((i) => !submitted.has(i));
         if (unansweredIndices.length > 0) {
@@ -828,10 +1243,18 @@ export default function InterviewRoom() {
     ────────────────────────────────────────── */
     const handleEndEarly = async () => {
         if (endEarlySubmittingRef.current) return;
+        if (pendingTranscriptions.size > 0) {
+            setEndEarlyError("Please wait for submitted answers to finish transcribing before ending the interview.");
+            return;
+        }
         endEarlySubmittingRef.current = true;
         setEndEarlyLoading(true);
         setEndEarlyError("");
         try {
+            // End-early reports include every submitted answer, so let any active
+            // Gemini evaluations settle before asking the backend to build the report.
+            await waitForEvaluations();
+            await persistPerformanceMetrics();
             const response = await fetch(
                 `${API}/api/interview/${encodeURIComponent(sessionId)}/end-early`,
                 { method: "POST" },
@@ -852,7 +1275,8 @@ export default function InterviewRoom() {
             }));
             finishedRef.current = true;
             if (document.fullscreenElement) document.exitFullscreen().catch(() => { });
-            navigate("/interview/report");
+            localStorage.setItem("nexhire_last_interview_completed", new Date().toISOString());
+            navigate("/interview/report", { replace: true });
         } catch (err) {
             // Fallback: save local summary and navigate
             setEndEarlyError(err.message || "Could not contact backend. Saving local summary.");
@@ -879,18 +1303,12 @@ export default function InterviewRoom() {
             sessionStorage.setItem("nexhire_interview_local_summary", JSON.stringify(localReport));
             finishedRef.current = true;
             if (document.fullscreenElement) document.exitFullscreen().catch(() => { });
-            navigate("/interview/report");
+            localStorage.setItem("nexhire_last_interview_completed", new Date().toISOString());
+            navigate("/interview/report", { replace: true });
         } finally {
             endEarlySubmittingRef.current = false;
             setEndEarlyLoading(false);
         }
-    };
-
-    const toggleFullscreen = async () => {
-        try {
-            if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
-            else await document.exitFullscreen();
-        } catch { setDeviceError("Fullscreen is unavailable in this browser."); }
     };
 
     const takeBreak = () => {
@@ -926,7 +1344,8 @@ export default function InterviewRoom() {
         };
         sessionStorage.setItem("nexhire_interview_local_summary", JSON.stringify(localReport));
         if (document.fullscreenElement) document.exitFullscreen().catch(() => { });
-        navigate("/interview/report");
+        localStorage.setItem("nexhire_last_interview_completed", new Date().toISOString());
+        navigate("/interview/report", { replace: true });
     };
 
     finishRef.current = finishInterview;
@@ -978,8 +1397,7 @@ export default function InterviewRoom() {
 
             <main className="ir-shell">
                 <div className="ir-alert">
-                    <div><strong>Interview in progress</strong><span style={{ marginLeft: 6 }}>Switching tabs or windows gives a warning. After {MAX_WARNINGS} warnings the interview ends automatically.</span></div>
-                    <button className="ir-btn" onClick={toggleFullscreen}><Icon name="expand" size={10} /> {fullscreen ? "Exit full" : "Fullscreen"}</button>
+                    <div><strong>Interview in progress</strong><span style={{ marginLeft: 6 }}>Switching tabs or windows, or exiting fullscreen, gives a warning. After {MAX_WARNINGS} warnings the interview ends automatically.</span></div>
                 </div>
 
                 <section className="ir-heading">
@@ -1018,9 +1436,9 @@ export default function InterviewRoom() {
                                                 disabled={recording || answerSubmitting}
                                                 title={
                                                     idx === questionIndex ? "Current question" :
-                                                    submitted.has(idx) ? "Answered — click to review" :
-                                                    skipped.has(idx) ? "Skipped — click to answer" :
-                                                    "Click to go to this question"
+                                                        submitted.has(idx) ? "Answered — click to review" :
+                                                            skipped.has(idx) ? "Skipped — click to answer" :
+                                                                "Click to go to this question"
                                                 }
                                                 aria-current={idx === questionIndex ? "step" : undefined}
                                             >
@@ -1068,16 +1486,9 @@ export default function InterviewRoom() {
                                 {recording
                                     ? <button className="ir-btn ir-danger" onClick={stopRecording}><Icon name="stop" size={10} /> Stop</button>
                                     : recordedBlob
-                                        ? <button className="ir-btn" onClick={() => setShowPlayback((v) => !v)}>{showPlayback ? "Hide audio" : "Review"}</button>
-                                        : <button className="ir-btn ir-primary" onClick={startRecording} disabled={questionsLoading || Boolean(questionsError) || answerSubmitting || submitted.has(questionIndex)}><Icon name="mic" size={10} /> Record</button>}
+                                        ? <span className="ir-pill" role="status">Recording saved</span>
+                                        : <button className="ir-btn ir-primary" onClick={startRecording} disabled={questionsLoading || Boolean(questionsError) || answerSubmitting || pendingTranscriptions.has(questionIndex) || submitted.has(questionIndex)}><Icon name="mic" size={10} /> Record</button>}
                             </div>
-
-                            {recordedBlob && recordedUrl && showPlayback && (
-                                <div className="ir-panel">
-                                    <div className="ir-panel-head"><span className="ir-panel-title">Answer recording</span><span className="ir-muted">{fmt(recordingSeconds)} · {Math.max(1, Math.round(recordedBlob.size / 1024))} KB</span></div>
-                                    <audio controls preload="metadata" src={recordedUrl} />
-                                </div>
-                            )}
 
                             <div className="ir-panel">
                                 <div className="ir-panel-head">
@@ -1096,15 +1507,29 @@ export default function InterviewRoom() {
                                 </>}
                             </div>
 
+                            {pendingTranscriptions.size > 0 && <div className="ir-empty" role="status">Whisper is processing {pendingTranscriptions.size} submitted answer(s) in the background. You can continue the interview.</div>}
                             {answerError && <div className="ir-panel-error" role="alert">{answerError}</div>}
-                            {answerEvaluation && <div className="ir-panel"><div className="ir-panel-title">Answer evaluation received</div><pre style={{ whiteSpace: "pre-wrap", fontSize: 9, color: "#b9c9d8" }}>{JSON.stringify(answerEvaluation, null, 2)}</pre></div>}
+                            {answerEvaluation && <div className="ir-panel">
+                                <div className="ir-panel-title">
+                                    {answerEvaluation.evaluation_status === "completed"
+                                        ? "Answer evaluation received"
+                                        : answerEvaluation.evaluation_status === "failed"
+                                            ? "AI evaluation could not be completed"
+                                            : "Answer saved — AI evaluation in progress"}
+                                </div>
+                                {answerEvaluation.evaluation_status === "pending" || answerEvaluation.evaluation_status === "processing"
+                                    ? <div className="ir-empty">Your transcript is saved. Gemini is preparing your scores and feedback in the background.</div>
+                                    : answerEvaluation.evaluation_status === "failed"
+                                        ? <div className="ir-panel-error">{answerEvaluation.evaluation_error || "The transcript was saved, but AI evaluation failed."}</div>
+                                        : <pre style={{ whiteSpace: "pre-wrap", fontSize: 9, color: "#b9c9d8" }}>{JSON.stringify(answerEvaluation, null, 2)}</pre>}
+                            </div>}
                             {deviceError && <div className="ir-panel-error">{deviceError}{needsRetry && <button className="ir-btn" style={{ marginLeft: 5 }} onClick={connectDevices}>Retry</button>}</div>}
 
                             <div className="ir-controls">
                                 {recording
                                     ? <button className="ir-btn" onClick={togglePause}><Icon name={recordingPaused ? "play" : "pause"} size={10} /> {recordingPaused ? "Resume" : "Pause"}</button>
-                                    : <button className="ir-btn" onClick={startRecording} disabled={Boolean(recordedBlob) || questionsLoading || Boolean(questionsError) || answerSubmitting || submitted.has(questionIndex)}><Icon name="mic" size={10} /> {recordedBlob ? "Recorded" : "Start answer"}</button>}
-                                <button className="ir-btn" onClick={discardRecording} disabled={!recording && !recordedBlob}>Discard</button>
+                                    : <button className="ir-btn" onClick={startRecording} disabled={Boolean(recordedBlob) || questionsLoading || Boolean(questionsError) || answerSubmitting || pendingTranscriptions.has(questionIndex) || submitted.has(questionIndex)}><Icon name="mic" size={10} /> {recordedBlob ? "Recorded" : "Start answer"}</button>}
+                                <button className="ir-btn" onClick={discardRecording} disabled={(!recording && !recordedBlob) || pendingTranscriptions.has(questionIndex)}>Discard</button>
                             </div>
 
                             {/* Prev / counter / Skip / Next / Finish row */}
@@ -1126,7 +1551,7 @@ export default function InterviewRoom() {
                                             id="btn-skip-question"
                                             className="ir-btn"
                                             onClick={skipQuestion}
-                                            disabled={questionsLoading || Boolean(questionsError) || !questions.length || recording || answerSubmitting}
+                                            disabled={questionsLoading || Boolean(questionsError) || !questions.length || recording || answerSubmitting || pendingTranscriptions.has(questionIndex)}
                                             title="Skip this question (you can return to it later)"
                                         >
                                             <Icon name="skip" size={10} /> Skip
@@ -1151,9 +1576,9 @@ export default function InterviewRoom() {
                                             id="btn-submit-answer"
                                             className="ir-btn ir-primary"
                                             onClick={submitCurrentAnswer}
-                                            disabled={questionsLoading || Boolean(questionsError) || !questions.length || recording || answerSubmitting}
+                                            disabled={questionsLoading || Boolean(questionsError) || !questions.length || recording || answerSubmitting || pendingTranscriptions.has(questionIndex)}
                                         >
-                                            {answerSubmitting ? "Submitting…" : "Submit Answer"}
+                                            {answerSubmitting ? "Submitting…" : pendingTranscriptions.has(questionIndex) ? "Transcribing…" : "Submit Answer"}
                                         </button>
                                     ) : (
                                         allAnswered && (
@@ -1161,9 +1586,9 @@ export default function InterviewRoom() {
                                                 id="btn-submit-finish"
                                                 className="ir-btn ir-primary"
                                                 onClick={handleFinishClick}
-                                                disabled={answerSubmitting}
+                                                disabled={answerSubmitting || reportSubmitting || pendingTranscriptions.size > 0}
                                             >
-                                                Submit &amp; Finish
+                                                {reportSubmitting ? "Submitting…" : "Submit & Finish"}
                                             </button>
                                         )
                                     )}
@@ -1173,7 +1598,7 @@ export default function InterviewRoom() {
                                             className="ir-btn"
                                             style={{ borderColor: "#f5bf6844", color: "#f5bf68", background: "#1a130080" }}
                                             onClick={handleFinishClick}
-                                            disabled={answerSubmitting}
+                                            disabled={answerSubmitting || reportSubmitting || pendingTranscriptions.size > 0}
                                             title={`${unansweredIndices.length} question(s) unanswered`}
                                         >
                                             Finish ({unansweredIndices.length} left)
@@ -1207,7 +1632,6 @@ export default function InterviewRoom() {
                             <div className="ir-meter"><div style={{ width: `${micOn ? micLevel : 0}%` }} /></div>
                             <div className="ir-device-row">
                                 <button className="ir-btn" onClick={connectDevices}><Icon name="monitor" size={10} /> Reconnect devices</button>
-                                <button className="ir-btn" onClick={toggleFullscreen}><Icon name="expand" size={10} /> Fullscreen</button>
                             </div>
                             <p className="ir-note">Camera frames are analyzed by your vision backend. Candidate warnings are based on its returned status.</p>
                         </div>

@@ -78,6 +78,23 @@ const CSS = `
 .rp-mini-dim{padding:2px 7px;border:1px solid #1d2c3a;border-radius:4px;font-size:9px;color:#9eafbf;background:#0b111e}
 .rp-mini-dim span{color:#00c99a;font-weight:600;margin-left:3px}
 
+/* camera, voice and delivery metrics */
+.rp-metric-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.rp-metric-card{border:1px solid #1e2c3a;border-radius:7px;background:#0c1420;padding:12px;min-width:0}
+.rp-metric-top{display:flex;align-items:center;gap:7px;margin-bottom:8px}
+.rp-metric-icon{width:25px;height:25px;display:grid;place-items:center;border-radius:5px;background:#10251f;font-size:13px;flex-shrink:0}
+.rp-metric-title{font-size:11px;font-weight:700;color:#dce5ee}
+.rp-metric-value{font-size:23px;font-weight:800;letter-spacing:-.5px;color:#00c99a;line-height:1.2}
+.rp-metric-unit{font-size:10px;font-weight:500;color:#7f90a3;margin-left:3px}
+.rp-metric-note{font-size:9px;color:#7f90a3;line-height:1.5;margin-top:6px}
+.rp-metric-bar{height:4px;background:#1a2635;border-radius:4px;overflow:hidden;margin-top:8px}
+.rp-metric-fill{height:100%;background:#00c99a;border-radius:4px}
+.rp-metric-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:9px}
+.rp-metric-stat{padding:6px 7px;background:#09111c;border:1px solid #1d2c3a;border-radius:5px}
+.rp-metric-stat-label{font-size:9px;color:#7f90a3}
+.rp-metric-stat-value{font-size:11px;font-weight:700;color:#dce5ee;margin-top:2px;overflow-wrap:anywhere}
+.rp-metric-empty{font-size:10px;color:#7f90a3;line-height:1.6}
+@media(max-width:620px){.rp-metric-grid{grid-template-columns:1fr}}
 /* empty state */
 .rp-empty{text-align:center;padding:40px 16px}
 .rp-empty-icon{font-size:32px;margin-bottom:10px}
@@ -276,6 +293,43 @@ function AnswerCard({ detail }) {
     );
 }
 
+function finiteMetric(value) {
+    return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function formatMetric(value, digits = 1) {
+    const number = finiteMetric(value);
+    return number === null ? "—" : number.toFixed(digits);
+}
+
+function calculateDeliveryConfidence(camera, voice) {
+    /*
+      This is a transparent, heuristic delivery indicator—not a psychological
+      measurement of a person's actual confidence. It is only shown when both
+      camera and voice data contain usable signals.
+    */
+    const eye = finiteMetric(camera?.eye_contact_percentage);
+    const facing = finiteMetric(camera?.facing_camera_percentage);
+    const wpm = finiteMetric(voice?.words_per_minute);
+    const words = finiteMetric(voice?.total_words);
+    const fillers = finiteMetric(voice?.filler_word_count);
+
+    const cameraSignals = [eye, facing].filter(v => v !== null);
+    const hasVoiceSignal = wpm !== null && words !== null && words > 0 && fillers !== null;
+    if (cameraSignals.length === 0 || !hasVoiceSignal) return null;
+
+    const cameraScore = cameraSignals.reduce((sum, value) => sum + Math.max(0, Math.min(100, value)), 0) / cameraSignals.length;
+    // A simple pace score: full credit for 110–160 WPM, declining outside that range.
+    const paceScore = wpm < 110
+        ? Math.max(0, (wpm / 110) * 100)
+        : wpm <= 160
+            ? 100
+            : Math.max(0, 100 - ((wpm - 160) * 1.25));
+    const fillerRate = (fillers / words) * 100;
+    const fillerScore = Math.max(0, 100 - fillerRate * 10);
+    return Math.round((cameraScore * 0.5) + (paceScore * 0.3) + (fillerScore * 0.2));
+}
+
 /* ─── main page component ─── */
 function InterviewReport() {
     const navigate = useNavigate();
@@ -337,6 +391,19 @@ function InterviewReport() {
     const overallScore = scoring ? scoring.overall_score : null;
     const dimScores = scoring ? (scoring.dimension_scores || {}) : null;
     const DIMS = ["relevance", "correctness", "completeness", "clarity"];
+    const performanceMetrics = isBackendReport && report.performance_metrics
+        ? report.performance_metrics
+        : (data.performance_metrics || {});
+    const cameraMetrics = performanceMetrics.camera && typeof performanceMetrics.camera === "object"
+        ? performanceMetrics.camera
+        : null;
+    const voiceMetrics = performanceMetrics.voice && typeof performanceMetrics.voice === "object"
+        ? performanceMetrics.voice
+        : null;
+    const confidenceIndicator = calculateDeliveryConfidence(cameraMetrics, voiceMetrics);
+    const hasPerformanceMetrics = !!(
+        cameraMetrics || voiceMetrics
+    );
 
     const strengths = isBackendReport ? (report.strengths || []) : [];
     const improvements = isBackendReport ? (report.improvements || []) : [];
@@ -565,7 +632,35 @@ function InterviewReport() {
             }
 
             /* ════════════════════════════════════════════
-               SECTION 3 — Strengths
+               SECTION 3 — Camera & Voice Performance
+            ════════════════════════════════════════════ */
+            if (cameraMetrics || voiceMetrics) {
+                sectionTitle("Camera & Voice Performance");
+                const metricRows = [
+                    ["Eye Contact", cameraMetrics && typeof cameraMetrics.eye_contact_percentage === "number" ? `${cameraMetrics.eye_contact_percentage.toFixed(1)}%` : "Not available"],
+                    ["Facing Camera", cameraMetrics && typeof cameraMetrics.facing_camera_percentage === "number" ? `${cameraMetrics.facing_camera_percentage.toFixed(1)}%` : "Not available"],
+                    ["Valid Camera Samples", cameraMetrics?.valid_samples ?? "Not available"],
+                    ["Speaking Pace", voiceMetrics && typeof voiceMetrics.words_per_minute === "number" ? `${voiceMetrics.words_per_minute.toFixed(1)} words/min` : "Not available"],
+                    ["Words Analysed", voiceMetrics?.total_words ?? "Not available"],
+                    ["Filler Words", voiceMetrics?.filler_word_count ?? "Not available"],
+                    ["Delivery Confidence Indicator", confidenceIndicator === null ? "Not enough data" : `${confidenceIndicator}/100`],
+                ];
+                autoTable(doc, {
+                    startY: y,
+                    head: [["Metric", "Result"]],
+                    body: metricRows,
+                    theme: "plain",
+                    margin: { left: margin, right: margin },
+                    headStyles: { fillColor: C.header, textColor: C.accent, fontSize: 8.5, fontStyle: "bold", lineColor: C.border, lineWidth: 0.4 },
+                    styles: { fillColor: C.rowEven, textColor: C.text, fontSize: 8.5, lineColor: C.border, lineWidth: 0.4, cellPadding: 5 },
+                    alternateRowStyles: { fillColor: C.rowOdd },
+                });
+                y = doc.lastAutoTable.finalY + 20;
+                textBlock("The delivery confidence indicator is a heuristic based on available camera and transcript-derived voice metrics; it is not a psychological assessment.", C.muted, 8);
+            }
+
+            /* ════════════════════════════════════════════
+               SECTION 4 — Strengths
             ════════════════════════════════════════════ */
             if (isBackendReport && strengths.length > 0) {
                 sectionTitle("Strengths");
@@ -778,6 +873,8 @@ function InterviewReport() {
                         </div>
                     </div>
                 )}
+
+
 
                 {/* local summary stats — no fabricated scores */}
                 {!isBackendReport && (

@@ -206,6 +206,12 @@ function InterviewSetup() {
 
         if (isStarting) return;
 
+        const authToken = localStorage.getItem("nexhire_token");
+        if (!authToken) {
+            navigate("/login", { replace: true, state: { from: { pathname: "/interview/setup" } } });
+            return;
+        }
+
         if (form.role === "Other" && !form.customRole.trim()) {
             setError("Enter your target job role.");
             return;
@@ -225,14 +231,14 @@ function InterviewSetup() {
         setIsStarting(true);
 
         try {
-            const token = localStorage.getItem("nexhire_token") || "";
+            const token = localStorage.getItem("nexhire_token");
             const response = await fetch(
                 "http://127.0.0.1:8000/api/interview/start",
                 {
                     method: "POST",
                     headers: {
                         "Content-Type": "application/json",
-                        ...(token ? { "Authorization": `Bearer ${token}` } : {}),
+                        Authorization: `Bearer ${token}`,
                     },
                     body: JSON.stringify({
                         role: setup.role,

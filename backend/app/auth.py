@@ -184,3 +184,62 @@ async def get_me(user: dict = Depends(get_current_user)):
         "name": user["name"],
         "email": user["email"],
     }
+
+
+class ProfileUpdateRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    profile_image: str | None = Field(default=None, max_length=2_200_000)
+
+
+def _public_user(user: dict) -> dict:
+    return {
+        "id": str(user.get("id") or user.get("_id", "")),
+        "name": user.get("name", ""),
+        "email": user.get("email", ""),
+        "profile_image": user.get("profile_image"),
+    }
+
+
+def _validate_profile_image(image: str | None) -> None:
+    if image is None:
+        return
+    import base64
+    import binascii
+    import re
+    match = re.fullmatch(r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)", image)
+    if not match:
+        raise HTTPException(status_code=422, detail="Profile image must be a PNG, JPEG, or WebP data URL.")
+    try:
+        raw = base64.b64decode(match.group(2), validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(status_code=422, detail="Invalid profile image data.")
+    if not raw or len(raw) > 1_500_000:
+        raise HTTPException(status_code=413, detail="Profile picture must be 1.5 MB or smaller.")
+    valid = (
+        (match.group(1) == "png" and raw.startswith(b"\x89PNG\r\n\x1a\n")) or
+        (match.group(1) == "jpeg" and raw.startswith(b"\xff\xd8\xff")) or
+        (match.group(1) == "webp" and len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP")
+    )
+    if not valid:
+        raise HTTPException(status_code=422, detail="Image content does not match its file type.")
+
+
+@router.get("/profile")
+async def get_profile(user: dict = Depends(get_current_user)):
+    return _public_user(user)
+
+
+@router.put("/profile")
+async def update_profile(data: ProfileUpdateRequest, user: dict = Depends(get_current_user)):
+    name = data.name.strip()
+    if len(name) < 2:
+        raise HTTPException(status_code=422, detail="Name must contain at least 2 characters.")
+    _validate_profile_image(data.profile_image)
+    users = get_users_collection()
+    update = {"name": name, "profile_image": data.profile_image}
+    await users.update_one({"_id": ObjectId(user["id"])}, {"$set": update})
+    refreshed = await users.find_one({"_id": ObjectId(user["id"])}, {"password_hash": 0})
+    if not refreshed:
+        raise HTTPException(status_code=404, detail="User account not found.")
+    refreshed["id"] = str(refreshed.pop("_id"))
+    return _public_user(refreshed)
