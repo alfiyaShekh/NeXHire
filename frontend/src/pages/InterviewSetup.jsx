@@ -233,7 +233,7 @@ function InterviewSetup() {
         try {
             const token = localStorage.getItem("nexhire_token");
             const response = await fetch(
-                "http://127.0.0.1:8000/api/interview/start",
+                `${import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000"}/api/interview/start`,
                 {
                     method: "POST",
                     headers: {
