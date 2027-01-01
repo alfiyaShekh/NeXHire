@@ -267,12 +267,21 @@ def generate_questions_endpoint(request: GenerateQuestionsRequest):
             ),
         )
 
+default_cors_origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "https://nexhire-e16xxrbx2-alfiyashekh.vercel.app",
+]
+extra_cors_origins = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv("CORS_ORIGINS", "").split(",")
+    if origin.strip() and origin.strip() != "*"
+]
+allowed_origins = list(dict.fromkeys([*default_cors_origins, *extra_cors_origins]))
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
