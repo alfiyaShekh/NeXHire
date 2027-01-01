@@ -75,7 +75,7 @@ const CSS = `
 .ir-empty{font-size:9px;color:#738498}.ir-panel-error{margin-top:5px;color:#ff9eaa;font-size:9px}
 .ir-panel-foot{margin-top:4px;font-size:8px;color:#65768a}
 .ir-bottom{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px}
-.ir-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+.ir-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
 .ir-metric{padding:7px;border:1px solid #1d2934;background:#0a1118;border-radius:5px}
 .ir-metric-label{font-size:9px;color:#8293a5;margin-bottom:3px}.ir-metric-value{font-size:10px;font-weight:600}
 .ir-loglist{display:flex;flex-direction:column;gap:6px;max-height:105px;overflow:auto}
@@ -116,8 +116,7 @@ function Icon({ name, size = 12 }) {
         expand: <path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3" />,
         close: <path d="m18 6-12 12M6 6l12 12" />,
         shield: <><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11z" /><path d="m9 12 2 2 4-4" /></>,
-        phone: <><rect x="7" y="2" width="10" height="20" rx="2" /><path d="M11 18h2" /></>,
-        monitor: <><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8m-4-4v4" /></>,
+            monitor: <><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8m-4-4v4" /></>,
         alert: <><path d="M12 3 2 21h20z" /><path d="M12 9v4m0 4h.01" /></>,
         check: <path d="m5 13 4 4L19 7" />,
         skip: <><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></>,
@@ -1646,7 +1645,6 @@ export default function InterviewRoom() {
                                 <div className="ir-metric"><div className="ir-metric-label"><Icon name="eye" size={10} /> Eye contact</div><div className="ir-metric-value">{visionData?.eye_contact?.state || "Waiting for face"}</div></div>
                                 <div className="ir-metric"><div className="ir-metric-label">Head pose</div><div className="ir-metric-value">{visionData?.head_pose?.valid ? (visionData.head_pose.facing_camera ? "Facing camera" : "Looking away") : "Awaiting analysis"}</div></div>
                                 <div className="ir-metric"><div className="ir-metric-label"><Icon name="shield" size={10} /> Liveness</div><div className="ir-metric-value">{visionData?.liveness?.status || "Awaiting analysis"}</div></div>
-                                <div className="ir-metric"><div className="ir-metric-label"><Icon name="phone" size={10} /> Phone</div><div className="ir-metric-value">Not connected</div></div>
                             </div>
                             <p className="ir-note">{backendError ? `Vision backend: ${backendError}` : visionData?.candidate?.message || "Results update as webcam frames are analyzed."}</p>
                         </div>

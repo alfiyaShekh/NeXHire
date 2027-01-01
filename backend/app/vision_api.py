@@ -54,30 +54,34 @@ class VisionProcessor:
         self.initialized = False
 
     def initialize(self):
-        self.mp_service.initialize()
-        # InsightFace loads in the tracker's identity worker.
-        self.tracker.warmup_async()
-        self.initialized = True
-        logger.info("NexHire vision processor initialized")
+        with self.lock:
+            if self.initialized:
+                return
+            self.mp_service.initialize()
+            # InsightFace loads lazily in CandidateTracker's single identity worker
+            # only when a candidate face is ready for enrollment or verification.
+            self.initialized = True
+            logger.info("NexHire vision processor initialized")
 
     def process_frame(self, frame_bgr: np.ndarray) -> dict:
-        if not self.initialized:
-            raise RuntimeError("Vision processor is not initialized")
-
         height, width = frame_bgr.shape[:2]
         aspect = width / float(height)
 
-        # Limit inference resolution while preserving frame proportions.
-        target_width = min(width, 480)
-        target_height = max(1, int(height * target_width / width))
-        small = cv2.resize(
-            frame_bgr,
-            (target_width, target_height),
-            interpolation=cv2.INTER_AREA,
-        )
-        frame_rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
-
         with self.lock:
+            if not self.initialized:
+                self.initialize()
+
+            # Limit inference resolution while preserving frame proportions.
+            target_width = min(width, 480)
+            target_height = max(1, int(height * target_width / width))
+            small = cv2.resize(
+                frame_bgr,
+                (target_width, target_height),
+                interpolation=cv2.INTER_AREA,
+            )
+            frame_rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+            del small
+
             # MediaPipe VIDEO mode requires increasing timestamps.
             timestamp_ms = max(
                 int(time.monotonic() * 1000),
@@ -86,6 +90,7 @@ class VisionProcessor:
             self.last_timestamp_ms = timestamp_ms
 
             faces = self.mp_service.detect_face(frame_rgb, timestamp_ms)
+            del frame_rgb
 
             # CandidateTracker remains the only authority for identity,
             # locking, multiple faces, loss and recovery.
@@ -210,7 +215,7 @@ processor = VisionProcessor()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    processor.initialize()
+    # Defer heavy AI model loading until first use so startup stays under 512 MB.
     yield
     processor.close()
 

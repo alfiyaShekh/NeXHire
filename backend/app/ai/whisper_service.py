@@ -1,20 +1,54 @@
 
+import gc
 import os
 import re
 import subprocess
 import tempfile
 import wave
+import threading
 
 import numpy as np
-import whisper
-import imageio_ffmpeg
 
 
-# Get the exact FFmpeg executable bundled with ImageIO.
-FFMPEG_EXE = imageio_ffmpeg.get_ffmpeg_exe()
+# Resolve the FFmpeg executable lazily to avoid startup import overhead.
+_ffmpeg_exe = None
+_ffmpeg_lock = threading.Lock()
 
-# Load Whisper model once.
-model = whisper.load_model("base")
+
+def _get_ffmpeg_exe() -> str:
+    global _ffmpeg_exe
+
+    if _ffmpeg_exe is None:
+        with _ffmpeg_lock:
+            if _ffmpeg_exe is None:
+                import imageio_ffmpeg
+
+                _ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+
+    return _ffmpeg_exe
+
+
+# Load Whisper model only when transcription is requested.
+# Default to "tiny" for lower RAM usage; override with WHISPER_MODEL env var.
+WHISPER_MODEL_NAME = os.getenv("WHISPER_MODEL", "tiny").strip() or "tiny"
+model = None
+_model_lock = threading.Lock()
+_infer_lock = threading.Lock()
+
+
+def get_whisper_model():
+    """Load Whisper once, when first needed, in a thread-safe manner."""
+
+    global model
+
+    if model is None:
+        with _model_lock:
+            if model is None:
+                import whisper  # lazy import: avoids loading torch at FastAPI startup
+
+                model = whisper.load_model(WHISPER_MODEL_NAME)
+
+    return model
 
 
 FILLER_WORDS = [
@@ -42,7 +76,7 @@ def extract_audio(source_path: str) -> str:
     try:
         subprocess.run(
             [
-                FFMPEG_EXE,
+                _get_ffmpeg_exe(),
                 "-hide_banner",
                 "-loglevel", "error",
                 "-nostdin",
@@ -109,6 +143,8 @@ def generate_report(recording_path: str) -> dict:
     """Transcribe a browser recording and calculate speech metrics."""
 
     audio_path = None
+    raw_audio = None
+    audio = None
 
     try:
         # Convert browser recording into 16 kHz mono WAV.
@@ -128,21 +164,23 @@ def generate_report(recording_path: str) -> dict:
                 "Expected 16 kHz, mono, 16-bit PCM WAV audio."
             )
 
-        # Convert PCM audio into normalized float32 samples.
+        # Convert PCM audio into normalized float32 samples and release raw bytes.
         audio = (
             np.frombuffer(raw_audio, dtype=np.int16)
             .astype(np.float32) / 32768.0
         )
+        raw_audio = None
 
         duration = len(audio) / sample_rate
 
-        # Whisper accepts a NumPy audio array directly.
-        result = model.transcribe(
-            audio,
-            language="en",
-            fp16=False,
-            verbose=False,
-        )
+        # Load Whisper lazily and serialize inference to bound peak RAM.
+        with _infer_lock:
+            result = get_whisper_model().transcribe(
+                audio,
+                language="en",
+                fp16=False,
+                verbose=False,
+            )
 
         transcript = (
             result.get("text") or ""
@@ -166,10 +204,13 @@ def generate_report(recording_path: str) -> dict:
             "pause_count": pause_count,
             "total_pause_duration": round(total_pause, 2),
             "average_pause": round(average_pause, 2),
-            "transcription_model": "whisper-base",
+            "transcription_model": f"whisper-{WHISPER_MODEL_NAME}",
         }
 
     finally:
-        # Always clean up the temporary WAV file.
+        # Release temporary audio buffers and remove the temp WAV file.
+        raw_audio = None
+        audio = None
         if audio_path and os.path.exists(audio_path):
             os.remove(audio_path)
+        gc.collect()

@@ -370,6 +370,8 @@ class CandidateTracker:
                 self._locked_frames, self._missed = 0, 0
                 self._last_verified_t = now
                 self._lock_requested = False
+                self._enroll_crops.clear()
+                self._enroll_geo.clear()
                 logger.info("Candidate locked (%d samples)", result.num_samples)
             else:
                 self._enroll_crops.clear()   # retry sampling
